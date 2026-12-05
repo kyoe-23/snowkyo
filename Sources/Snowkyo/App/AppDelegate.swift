@@ -22,12 +22,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let image = NSImage(systemSymbolName: "snowflake", accessibilityDescription: "Snowkyo")
             image?.isTemplate = true
             button.image = image
-            button.target = self
-            button.action = #selector(statusItemClicked(_:))
-            button.sendAction(on: [.leftMouseUp, .rightMouseUp])
         }
         menu.delegate = self
         menu.autoenablesItems = false
+        statusItem.menu = menu
 
         hotKey = HotKey(keyCode: kVK_ANSI_S, modifiers: controlKey | optionKey | cmdKey) { [weak self] in
             self?.toggleEnabled()
@@ -101,26 +99,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     // MARK: - 메뉴 막대 아이콘
 
-    @objc private func statusItemClicked(_ sender: Any?) {
-        if NSApp.currentEvent?.modifierFlags.contains(.option) == true {
-            toggleEnabled()
-            return
-        }
-        statusItem.menu = menu
-        statusItem.button?.performClick(nil)
-    }
-
-    func menuDidClose(_ menu: NSMenu) {
-        if menu === self.menu { statusItem.menu = nil }
-    }
-
     func menuNeedsUpdate(_ menu: NSMenu) {
         guard menu === self.menu else { return }
         rebuildMenu()
     }
 
     private func statusText() -> String {
-        if !settings.enabled { return "꺼짐 · ⌥클릭이나 ⌃⌥⌘S로 켜기" }
+        if !settings.enabled { return "꺼짐 · ⌃⌥⌘S로 켜기" }
         if ruleActive {
             let name = lastActiveApp?.localizedName ?? "앱"
             return "쉬는 중 · \(name) 정지 규칙"
