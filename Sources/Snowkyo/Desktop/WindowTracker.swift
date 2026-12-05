@@ -22,11 +22,14 @@ final class WindowTracker {
     var onShed: ((CGWindowID, Float, CGVector) -> Void)?
     /// 매 폴링 후 호출
     var onUpdate: (() -> Void)?
-    /// 미션 컨트롤이 열리거나 닫힐 때
-    var onMissionControlChange: ((Bool) -> Void)?
-    /// 미션 컨트롤이 열려 있으면 Dock이 화면 전체를 덮는 Dock 층 창을 띄운다
-    private(set) var missionControlActive = false
+    /// 눈을 내려야 하는 시스템 화면(미션 컨트롤, 스크린샷 선택)이 열리거나 닫힐 때
+    var onSystemUIChange: ((Bool) -> Void)?
+    /// 시스템 화면이 떠 있는지. 둘 다 화면 전체를 덮는 창을 띄우는 것으로 알아본다.
+    /// - 미션 컨트롤: Dock이 Dock 층(20)에 띄운다
+    /// - 스크린샷 선택(⌘⇧4, ⌘⇧5): screencapture가 그보다 훨씬 위 층에 띄운다
+    private(set) var systemUIActive = false
     private static let dockLayer = Int(CGWindowLevelForKey(.dockWindow))
+    private var bundleIDs: [pid_t: String] = [:]
 
     private var timer: Timer?
     private let myPID = getpid()
@@ -82,23 +85,24 @@ final class WindowTracker {
         let screenSizes = NSScreen.screens.map { $0.frame.size }
         var result: [TrackedWindow] = []
         result.reserveCapacity(32)
-        var missionControl = false
+        var systemUI = false
 
         for info in list {
             let layer = info[kCGWindowLayer as String] as? Int ?? -1
-            guard layer == 0 || layer == WindowTracker.dockLayer else { continue }
+            guard layer == 0 || layer >= WindowTracker.dockLayer else { continue }
             let owner = info[kCGWindowOwnerName as String] as? String ?? ""
             guard let boundsDict = info[kCGWindowBounds as String] as? NSDictionary,
                   let b = CGRect(dictionaryRepresentation: boundsDict) else { continue }
-            if layer == WindowTracker.dockLayer {
-                if owner == "Dock",
-                   screenSizes.contains(where: { b.width >= $0.width - 1 && b.height >= $0.height - 1 }) {
-                    missionControl = true
+            let pid = (info[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value ?? 0
+            if layer != 0 {
+                if !systemUI,
+                   screenSizes.contains(where: { b.width >= $0.width - 1 && b.height >= $0.height - 1 }),
+                   isSystemUI(layer: layer, owner: owner, pid: pid) {
+                    systemUI = true
                 }
                 continue
             }
-            guard let pid = (info[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value,
-                  pid != myPID else { continue }
+            guard pid != 0, pid != myPID else { continue }
             if let alpha = info[kCGWindowAlpha as String] as? Double, alpha < 0.05 { continue }
             if WindowTracker.ignoredOwners.contains(owner) { continue }
             if b.width < 80 || b.height < 40 { continue }
@@ -112,13 +116,28 @@ final class WindowTracker {
             generation &+= 1
             lastChange = CACurrentMediaTime()
         }
-        if missionControl != missionControlActive {
-            missionControlActive = missionControl
+        if systemUI != systemUIActive {
+            systemUIActive = systemUI
             lastChange = CACurrentMediaTime()
-            onMissionControlChange?(missionControl)
+            onSystemUIChange?(systemUI)
         }
-        if !missionControl { detectShakes() }
+        if !systemUI { detectShakes() }
         onUpdate?()
+    }
+
+    /// 화면 전체를 덮는 높은 층 창이 미션 컨트롤이나 스크린샷 선택 화면인지
+    private func isSystemUI(layer: Int, owner: String, pid: pid_t) -> Bool {
+        if layer == WindowTracker.dockLayer { return owner == "Dock" }
+        if owner.lowercased().contains("screencapture") { return true }
+        // 창 주인 이름은 시스템 언어에 따라 바뀔 수 있어 번들 ID로도 확인한다
+        let bundleID: String
+        if let cached = bundleIDs[pid] {
+            bundleID = cached
+        } else {
+            bundleID = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier ?? ""
+            bundleIDs[pid] = bundleID
+        }
+        return bundleID.hasPrefix("com.apple.screencapture") || bundleID == "com.apple.Screenshot"
     }
 
     // MARK: - 흔들기 감지

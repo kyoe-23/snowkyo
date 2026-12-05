@@ -30,7 +30,7 @@ Mac 바탕화면에 눈을 내리는 메뉴 막대 앱. 내 Mac에서만 쓰려�
 
 - 전체 화면 앱이 떠 있는 화면에서는 눈이 쉰다.
 - 정해 둔 앱이 앞에 있으면 눈과 소리가 멈춘다.
-- 미션 컨트롤이 열려 있는 동안은 눈을 화면에서 내린다.
+- 미션 컨트롤이나 스크린샷 선택 화면(⌘⇧4, ⌘⇧5)이 떠 있는 동안은 눈을 화면에서 내린다.
 - 모니터마다 따로 켜고 끌 수 있다.
 - ⌥클릭이나 ⌃⌥⌘S로 언제든 눈과 소리를 한 번에 끈다.
 
@@ -77,15 +77,13 @@ macOS 14 이상과 Xcode(또는 Command Line Tools)의 Swift가 필요하다.
 ## 삭제
 
 1. 메뉴에서 **로그인 시 열기**를 켜 뒀다면 끈다. 앱을 먼저 지웠다면 시스템 설정 → 일반 → 로그인 항목에서 뺀다.
-2. 메뉴에서 **Snowkyo 종료**를 누른다.
-3. 앱과 설정을 지운다.
+2. 저장소 폴더에서 지우기 스크립트를 실행한다. 앱을 종료하고 앱과 설정을 지운다.
    ```bash
-   rm -rf /Applications/Snowkyo.app
-   defaults delete local.kyoe.snowkyo
+   ./scripts/uninstall.sh        # 앱과 설정 삭제
+   ./scripts/uninstall.sh --all  # 빌드 결과물(.build, build)까지 삭제
    ```
-4. (선택) 빌드 결과물을 지운다: `rm -rf .build build`
 
-Snowkyo가 Mac에 남기는 것은 위의 앱, 설정 파일(`~/Library/Preferences/local.kyoe.snowkyo.plist`), 로그인 항목 등록뿐이다.
+Snowkyo가 Mac에 남기는 것은 위의 앱, 설정 파일(`~/Library/Preferences/io.github.kyoe-23.snowkyo.plist`), 로그인 항목 등록뿐이다.
 
 ## 권한과 개인정보
 
@@ -100,6 +98,7 @@ snowkyo/
 │   └── Info.plist                앱 번들 정보 (메뉴 막대 전용 앱, 번들 ID)
 ├── scripts/
 │   ├── build.sh                  빌드 → .app 묶기 → 서명 → (--install) 설치
+│   ├── uninstall.sh              앱·설정 삭제 (--all: 빌드 결과물까지)
 │   └── make-icon.swift           앱 아이콘 그리기
 └── Sources/Snowkyo/
     ├── main.swift                시작점: 중복 실행 막기, --sound-check
@@ -110,7 +109,7 @@ snowkyo/
     │   └── MenuSliderView.swift  메뉴 안 슬라이더
     ├── Desktop/                  화면과 다른 앱 창
     │   ├── OverlayController.swift  화면별 투명 오버레이 창, 보일지 말지 결정
-    │   └── WindowTracker.swift      창 위치 읽기, 흔들기·미션 컨트롤 감지
+    │   └── WindowTracker.swift      창 위치 읽기, 흔들기·미션 컨트롤·스크린샷 감지
     ├── Snow/                     눈
     │   ├── SnowScene.swift       눈송이 움직임과 내려앉기
     │   ├── SnowScene+Piles.swift 쌓인 눈 그리기
@@ -174,14 +173,17 @@ snowkyo/
 | 정지 규칙에 든 앱이 앞에 있음 | 멈춤 | 멈춤 |
 | 전체 화면 앱 | 그 화면만 멈춤 | 켜 둔 화면이 모두 쉬면 멈춤 |
 | 미션 컨트롤 열림 | 화면에서 내림 | 그대로 |
+| 스크린샷 선택 중 (⌘⇧4, ⌘⇧5) | 화면에서 내림 | 그대로 |
 | 화면별 눈 끔 | 그 화면만 멈춤 | 그대로 |
 
-전체 화면은 어떤 화면에서 맨 앞 창이 그 화면을 꼭 맞게 덮는지로 판단한다(`OverlayController.swift`). 미션 컨트롤은 Dock이 화면 전체를 덮는 창을 띄우는지로 판단한다(`WindowTracker.swift`).
+전체 화면은 어떤 화면에서 맨 앞 창이 그 화면을 꼭 맞게 덮는지로 판단한다(`OverlayController.swift`). 미션 컨트롤과 스크린샷 선택은 시스템이 화면 전체를 덮는 창을 띄우는지로 판단한다(`WindowTracker.swift`). 미션 컨트롤은 Dock이 Dock 층에, 스크린샷 선택은 screencapture가 그보다 훨씬 위 층에 띄운다.
+
+스크린샷 선택 중에 눈을 내리는 이유: 눈 오버레이는 모든 창 위를 덮는 투명 창이라, 창을 골라 찍으면 원하는 창 대신 이 투명 창이 찍혀 눈만 있는 빈 이미지가 나온다. 그래서 영역·창 스크린샷에는 눈이 찍히지 않는다. 전체 화면 스크린샷(⌘⇧3)에는 눈이 그대로 찍힌다.
 
 ## 개발 메모
 
 - **소리 점검**: `.build/release/Snowkyo --sound-check`를 실행하면 스피커로 내보내지 않고 각 소리의 음량(RMS, 최대값)과 CPU 사용량을 출력한다.
-- **설정 초기화**: `defaults delete local.kyoe.snowkyo`
+- **설정 초기화**: `defaults delete io.github.kyoe-23.snowkyo`
 - **성능**: 눈이 내리는 동안 CPU는 대략 10~15%를 쓰고(초당 60프레임), 멈추면 거의 0이다.
 - **App Nap**: 눈이 보이는 동안에는 macOS가 앱을 재우지 않도록 요청한다. 이 요청이 없으면 얼마 뒤 애니메이션이 멈춘다.
-- **시스템 화면과의 충돌**: 오버레이가 화면 전체를 덮기 때문에 미션 컨트롤처럼 시스템이 화면을 다시 그리는 기능과 부딪힐 수 있다. 새 기능을 넣으면 미션 컨트롤과 전체 화면에서도 확인한다.
+- **시스템 화면과의 충돌**: 오버레이가 화면 전체를 덮기 때문에 미션 컨트롤·스크린샷처럼 창을 다루는 시스템 기능과 부딪힐 수 있다. 새 기능을 넣으면 미션 컨트롤, 창 스크린샷, 전체 화면에서도 확인한다.

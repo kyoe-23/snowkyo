@@ -26,9 +26,9 @@ final class OverlayController {
 
     var enabled = true
     var ruleActive = false
-    /// 미션 컨트롤이 열려 있는 동안은 오버레이를 화면에서 완전히 내린다
-    /// (띄워 두면 데스크탑 미리보기에서 다른 창들이 사라진다)
-    private var missionControl = false
+    /// 미션 컨트롤이나 스크린샷 선택 화면이 떠 있는 동안은 오버레이를 화면에서 완전히 내린다.
+    /// 띄워 두면 데스크탑 미리보기에서 다른 창들이 사라지고, 창 스크린샷에 이 투명 창이 대신 찍힌다.
+    private var systemUI = false
     var onFullScreenChange: (() -> Void)?
 
     private var lastTick = CACurrentMediaTime()
@@ -37,9 +37,9 @@ final class OverlayController {
     init() {
         let tracker = WindowTracker.shared
         tracker.onUpdate = { [weak self] in self?.tick() }
-        tracker.onMissionControlChange = { [weak self] active in
+        tracker.onSystemUIChange = { [weak self] active in
             guard let self else { return }
-            self.missionControl = active
+            self.systemUI = active
             // 열릴 때는 즉시 내리고, 닫히면 부드럽게 다시 띄운다
             self.applyState(animated: !active)
         }
@@ -103,7 +103,7 @@ final class OverlayController {
 
     private func shouldShow(_ o: Overlay) -> Bool {
         let s = Settings.shared
-        guard enabled, !ruleActive, !missionControl, s.isDisplayEnabled(o.key) else { return false }
+        guard enabled, !ruleActive, !systemUI, s.isDisplayEnabled(o.key) else { return false }
         if s.pauseInFullScreen && fullScreenKeys.contains(o.key) { return false }
         return true
     }

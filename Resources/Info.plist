@@ -7,7 +7,7 @@
     <key>CFBundleExecutable</key>
     <string>Snowkyo</string>
     <key>CFBundleIdentifier</key>
-    <string>local.kyoe.snowkyo</string>
+    <string>io.github.kyoe-23.snowkyo</string>
     <key>CFBundleName</key>
     <string>Snowkyo</string>
     <key>CFBundleDisplayName</key>
