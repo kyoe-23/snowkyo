@@ -51,15 +51,16 @@ final class Pile {
         return CGFloat(heights[i])
     }
 
-    /// 면적(pt²)만큼의 눈을 x 근처에 더한다.
-    func add(atLocalX x: CGFloat, area: Float, radius: CGFloat) {
+    /// 면적(pt²)만큼의 눈을 x 근처에 더한다. limit: 이 창 위로 남은 공간 (메뉴 막대까지)
+    func add(atLocalX x: CGFloat, area: Float, radius: CGFloat, limit: Float = .greatestFiniteMagnitude) {
         let c = Int(x / Pile.colWidth)
         let r = max(0, Int(radius / Pile.colWidth))
         let lo = max(0, c - r), hi = min(heights.count - 1, c + r)
         guard lo <= hi else { return }
         let per = area / Float(Pile.colWidth) / Float(hi - lo + 1)
+        let cap = min(maxHeight, limit)
         for i in lo...hi {
-            heights[i] = min(maxHeight, heights[i] + per)
+            heights[i] = min(cap, heights[i] + per)
         }
         needsSettle = true
         touch()
@@ -105,6 +106,18 @@ final class Pile {
             let a = heights[i] * fraction
             heights[i] -= a
             removed[i] = a
+        }
+        touch()
+        return removed
+    }
+
+    /// limit보다 높은 부분을 걷어내고 기둥별로 걷어낸 높이를 돌려준다. 걷어낼 게 없으면 nil.
+    func trim(to limit: Float) -> [Float]? {
+        guard peak > limit + 0.5 else { return nil }
+        var removed = [Float](repeating: 0, count: heights.count)
+        for i in heights.indices where heights[i] > limit {
+            removed[i] = heights[i] - limit
+            heights[i] = limit
         }
         touch()
         return removed

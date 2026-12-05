@@ -76,6 +76,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func toggleEnabled() {
         settings.enabled.toggle()
+        Log.state.notice("눈 내리기: \(self.settings.enabled ? "켬" : "끔", privacy: .public)")
     }
 
     @objc private func settingsChanged() { applyState() }
@@ -93,6 +94,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let active = computeRuleActive()
         if active != ruleActive {
             ruleActive = active
+            let name = lastActiveApp?.localizedName ?? "?"
+            Log.state.notice("정지 규칙 \(active ? "적용" : "해제", privacy: .public): \(name, privacy: .public)")
             applyState()
         }
     }

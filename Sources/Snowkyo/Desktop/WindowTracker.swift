@@ -26,10 +26,12 @@ final class WindowTracker {
     var onSystemUIChange: ((Bool) -> Void)?
     /// 시스템 화면이 떠 있는지. 둘 다 화면 전체를 덮는 창을 띄우는 것으로 알아본다.
     /// - 미션 컨트롤: Dock이 Dock 층(20)에 띄운다
-    /// - 스크린샷 선택(⌘⇧4, ⌘⇧5): screencapture가 그보다 훨씬 위 층에 띄운다
+    /// - 스크린샷 선택(⌘⇧4, ⌘⇧5): 명령줄 도구 screencapture가 그보다 훨씬 위 층(1498)에 마우스를 받는 가림막을 띄운다.
+    ///   찍은 뒤 썸네일을 보여 주는 동안 떠 있는 스크린샷 앱(screencaptureui)의 전체 화면 창(24층)은 고르기가 끝난 뒤라 무시한다.
+    ///   이때 눈 창이 떠 있으면 '창 선택 캡처'가 원하는 창 대신 눈 창을 고르고 실패한다.
     private(set) var systemUIActive = false
     private static let dockLayer = Int(CGWindowLevelForKey(.dockWindow))
-    private var bundleIDs: [pid_t: String] = [:]
+    private var systemUITrigger = ""
 
     private var timer: Timer?
     private let myPID = getpid()
@@ -76,7 +78,8 @@ final class WindowTracker {
         if busy || tickCount % 3 == 0 { poll() }
     }
 
-    private static let ignoredOwners: Set<String> = ["Window Server", "Dock", "WindowManager", "Control Center"]
+    /// screencapture: 창 선택 캡처 중 고른 창 테두리를 0층 창으로 그린다
+    private static let ignoredOwners: Set<String> = ["Window Server", "Dock", "WindowManager", "Control Center", "screencapture"]
 
     func poll() {
         guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly],
@@ -97,8 +100,9 @@ final class WindowTracker {
             if layer != 0 {
                 if !systemUI,
                    screenSizes.contains(where: { b.width >= $0.width - 1 && b.height >= $0.height - 1 }),
-                   isSystemUI(layer: layer, owner: owner, pid: pid) {
+                   isSystemUI(layer: layer, owner: owner) {
                     systemUI = true
+                    systemUITrigger = "\(owner) layer \(layer)"
                 }
                 continue
             }
@@ -118,6 +122,11 @@ final class WindowTracker {
         }
         if systemUI != systemUIActive {
             systemUIActive = systemUI
+            if systemUI {
+                Log.state.notice("시스템 화면 열림: \(self.systemUITrigger, privacy: .public)")
+            } else {
+                Log.state.notice("시스템 화면 닫힘")
+            }
             lastChange = CACurrentMediaTime()
             onSystemUIChange?(systemUI)
         }
@@ -125,33 +134,42 @@ final class WindowTracker {
         onUpdate?()
     }
 
-    /// 화면 전체를 덮는 높은 층 창이 미션 컨트롤이나 스크린샷 선택 화면인지
-    private func isSystemUI(layer: Int, owner: String, pid: pid_t) -> Bool {
+    /// 화면 전체를 덮는 높은 층 창이 미션 컨트롤이나 스크린샷 고르기 화면인지
+    private func isSystemUI(layer: Int, owner: String) -> Bool {
         if layer == WindowTracker.dockLayer { return owner == "Dock" }
-        if owner.lowercased().contains("screencapture") { return true }
-        // 창 주인 이름은 시스템 언어에 따라 바뀔 수 있어 번들 ID로도 확인한다
-        let bundleID: String
-        if let cached = bundleIDs[pid] {
-            bundleID = cached
-        } else {
-            bundleID = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier ?? ""
-            bundleIDs[pid] = bundleID
-        }
-        return bundleID.hasPrefix("com.apple.screencapture") || bundleID == "com.apple.Screenshot"
+        // 명령줄 도구라 이름이 시스템 언어와 상관없이 같다
+        return owner == "screencapture"
     }
 
     // MARK: - 흔들기 감지
+
+    /// 시스템이 창들을 옮긴 직후에는 잠깐 흔들기를 보지 않는다
+    private var systemMoveUntil: CFTimeInterval = 0
 
     private func detectShakes() {
         let now = CACurrentMediaTime()
         var alive = Set<CGWindowID>()
 
+        // 사람은 창을 하나씩 잡고 흔든다. 여러 앱의 창이 한꺼번에 움직였다면
+        // 데스크탑 보기·데스크탑 전환·스테이지 매니저처럼 시스템이 옮긴 것이다.
+        var movedApps = Set<pid_t>()
+        for w in windows {
+            if let last = history[w.id]?.last, last.size == w.frame.size, last.origin != w.frame.origin {
+                movedApps.insert(w.pid)
+            }
+        }
+        let systemMove = movedApps.count > 1
+        if systemMove { systemMoveUntil = now + 0.6 }
+        // 마우스 버튼을 누르고 있을 때만 사람이 끄는 중이다 (단축키 타일링, 제스처 등은 제외)
+        let dragging = NSEvent.pressedMouseButtons & 1 != 0
+        let canShed = dragging && now >= systemMoveUntil
+
         for w in windows {
             alive.insert(w.id)
             var samples = history[w.id] ?? []
             let s = Sample(t: now, origin: w.frame.origin, size: w.frame.size)
-            if let last = samples.last, last.size != s.size {
-                // 크기 조절 중에는 흔들기로 보지 않는다
+            if systemMove || samples.last.map({ $0.size != s.size }) == true {
+                // 크기 조절이나 시스템 이동은 흔들기 기록에 넣지 않는다
                 samples.removeAll()
             }
             samples.append(s)
@@ -164,6 +182,7 @@ final class WindowTracker {
             let v = CGVector(dx: (b.origin.x - a.origin.x) / dt, dy: (b.origin.y - a.origin.y) / dt)
             velocities[w.id] = v
 
+            guard canShed else { continue }
             if let until = cooldown[w.id], now < until { continue }
 
             let (reversals, peakSpeed) = analyze(samples)

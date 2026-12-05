@@ -5,6 +5,11 @@ import SpriteKit
 final class SnowScene: SKScene {
     let screenFrame: CGRect
     let displayKey: String
+    /// 눈이 쌓일 수 있는 가장 높은 곳. 메뉴 막대 아랫부분까지다.
+    /// 메뉴 막대가 투명해서 그 뒤에 눈이 높이 쌓이면 메뉴 글자와 아이콘이 안 보인다.
+    /// 글자는 막대 가운데에 있으므로 아래쪽 여백(막대 높이의 1/4쯤, 최대 9pt)까지만 쌓이게 해서
+    /// 최대화한 창 위에도 얇게 쌓인다.
+    let ceilingY: CGFloat
 
     private let flakeLayer = SKNode()
     let pileLayer = SKNode()
@@ -60,6 +65,8 @@ final class SnowScene: SKScene {
     init(screen: NSScreen, key: String) {
         screenFrame = screen.frame
         displayKey = key
+        let menuBar = screen.frame.maxY - screen.visibleFrame.maxY
+        ceilingY = screen.visibleFrame.maxY + min(9, menuBar * 0.27)
         super.init(size: screen.frame.size)
         backgroundColor = .clear
         scaleMode = .resizeFill
@@ -81,6 +88,23 @@ final class SnowScene: SKScene {
         var dt = lastTime == 0 ? 1.0 / 60.0 : currentTime - lastTime
         lastTime = currentTime
         dt = min(max(dt, 0), 1.0 / 20.0)
+        advance(dt)
+        refreshPiles()
+    }
+
+    /// 잠깐 숨겨져 있던 동안에도 눈이 계속 내린 것처럼 시간을 흘려보낸다.
+    /// 다시 나타날 때 멈춰 있던 눈이 그 자리에서 이어지면 눈이 멈췄던 것처럼 보이기 때문이다.
+    func fastForward(_ seconds: TimeInterval) {
+        var left = min(seconds, 10)
+        while left > 0 {
+            let d = min(1.0 / 30.0, left)
+            advance(d)
+            left -= d
+        }
+        resetClock()
+    }
+
+    private func advance(_ dt: TimeInterval) {
         let fdt = CGFloat(dt)
         simTime += fdt
 
@@ -106,7 +130,6 @@ final class SnowScene: SKScene {
         }
 
         step(fdt, wind: wind, accumulate: settings.accumulate, all: all)
-        refreshPiles()
     }
 
     private func currentWind(_ setting: Double) -> CGFloat {
@@ -202,6 +225,30 @@ final class SnowScene: SKScene {
         flakes.append(f)
     }
 
+    /// 메뉴 막대에 걸려 긁혀 나온 눈. 창 앞으로 떨어진다.
+    func scrape(window w: TrackedWindow, removed: [Float]) {
+        let cw = Pile.colWidth
+        var total: Float = 0
+        for (c, h) in removed.enumerated() {
+            let gx = w.frame.minX + (CGFloat(c) + 0.5) * cw
+            if gx >= screenFrame.minX && gx < screenFrame.maxX { total += h * Float(cw) }
+        }
+        guard total > 1 else { return }
+        let unit = max(10, total / 500)
+        var acc: Float = 0
+        for (c, h) in removed.enumerated() where h > 0 {
+            let gx = w.frame.minX + (CGFloat(c) + 0.5) * cw
+            guard gx >= screenFrame.minX && gx < screenFrame.maxX else { continue }
+            acc += h * Float(cw)
+            while acc >= unit {
+                acc -= unit
+                spawnChunk(x: gx + CGFloat.random(in: -cw...cw), y: min(w.frame.maxY, ceilingY) - CGFloat.random(in: 1...6),
+                           area: unit, from: w.id, mode: .falling,
+                           vx: CGFloat.random(in: -40...40), vy: CGFloat.random(in: -30...20))
+            }
+        }
+    }
+
     /// 흔든 창에서 걷어낸 눈을 덩어리로 내보낸다. 일부는 창 윗변을 미끄러지다 떨어진다.
     func release(window w: TrackedWindow, removed: [Float], velocity: CGVector) {
         let cw = Pile.colWidth
@@ -261,6 +308,9 @@ final class SnowScene: SKScene {
             let w = wins[i]
             guard w.id != f.ignoreWindow, f.x >= w.frame.minX, f.x <= w.frame.maxX else { continue }
             let h = world.existingPile(w.id)?.height(atLocalX: f.x - w.frame.minX) ?? 0
+            // 메뉴 막대 바로 아래에 붙은 창(최대화한 창 등)에는 쌓이지 않고 앞으로 지나간다
+            let room = ceilingY - w.frame.maxY
+            guard room >= 2, h < room - 0.5 else { continue }
             let top = w.frame.maxY + h
             guard prevY >= top && f.y < top else { continue }
             var occluded = false
@@ -319,7 +369,8 @@ final class SnowScene: SKScene {
                             f.vx += CGFloat.random(in: -45...45)
                         } else {
                             let relX = f.x - w.frame.minX
-                            world.pile(for: w).add(atLocalX: relX, area: f.area, radius: f.size * 0.5)
+                            world.pile(for: w).add(atLocalX: relX, area: f.area, radius: f.size * 0.5,
+                                                   limit: Float(ceilingY - w.frame.maxY))
                             f.y = top
                             f.mode = .settling(win: w.id, relX: relX, relY: top - w.frame.maxY)
                         }
@@ -342,7 +393,8 @@ final class SnowScene: SKScene {
                         f.vy = CGFloat.random(in: 0...50) + max(0, v.dy * 0.2)
                         f.mode = .falling
                     } else if abs(f.vx) < 12 {
-                        pile?.add(atLocalX: relX, area: f.area, radius: f.size * 0.5)
+                        pile?.add(atLocalX: relX, area: f.area, radius: f.size * 0.5,
+                                  limit: Float(ceilingY - w.frame.maxY))
                         f.mode = .settling(win: id, relX: relX, relY: f.y - w.frame.maxY)
                     } else {
                         f.mode = .sliding(win: id, relX: relX)
