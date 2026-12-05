@@ -51,6 +51,9 @@ final class SnowScene: SKScene {
 
     /// 이 화면에 걸친 창들 (앞에서 뒤 순서)
     var wins: [TrackedWindow] = []
+    /// 창 위에 눈이 쌓여도 되는지. 전체 화면 앱이 뜬 화면에서는 끈다:
+    /// 창 윗변이 화면 맨 위(노치 바로 아래)라 쌓인 눈이 앱 내용을 가린다.
+    var windowPilesAllowed = true
 
     // 쌓인 눈 그리기 상태 (SnowScene+Piles.swift)
     var pileShapes: [UInt64: SKSpriteNode] = [:]
@@ -360,7 +363,7 @@ final class SnowScene: SKScene {
                 f.y += f.vy * dt
                 if f.spin != 0 { f.node.zRotation += f.spin * dt }
 
-                if accumulate && f.vy < 0 {
+                if accumulate && windowPilesAllowed && f.vy < 0 {
                     if let (w, top) = landing(f, prevY: prevY) {
                         if f.canBounce && f.bounces == 0 && CGFloat.random(in: 0...1) < 0.7 {
                             f.bounces = 1
@@ -381,7 +384,7 @@ final class SnowScene: SKScene {
                 }
 
             case .sliding(let id, var relX):
-                if let w = window(id, in: all) {
+                if windowPilesAllowed, let w = window(id, in: all) {
                     relX += f.vx * dt
                     f.vx *= max(0, 1 - 1.1 * dt)
                     let pile = world.existingPile(id)

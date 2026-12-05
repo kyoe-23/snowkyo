@@ -133,6 +133,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return it
     }
 
+    private func segmentItem(_ title: String, options: [String], selected: Int,
+                             onChange: @escaping (Int) -> Void) -> NSMenuItem {
+        let it = NSMenuItem()
+        it.view = MenuSegmentView(title: title, options: options, selected: selected, onChange: onChange)
+        return it
+    }
+
     private func rebuildMenu() {
         menu.removeAllItems()
         let s = settings
@@ -152,7 +159,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             menu.addItem(it)
         }
         menu.addItem(sliderItem("눈의 양", value: s.intensity, range: 0.2...2.5) { s.intensity = $0 })
-        menu.addItem(sliderItem("바람", value: s.wind, range: -1...1) { s.wind = $0 })
+        menu.addItem(sliderItem("바람 세기", value: s.windStrength, range: 0...1) { s.windStrength = $0 })
+        let directions = WindDirection.allCases
+        menu.addItem(segmentItem("바람 방향", options: directions.map(\.title),
+                                 selected: directions.firstIndex(of: s.windDirection) ?? 0) {
+            s.windDirection = directions[$0]
+        })
         menu.addItem(item("창 위에 쌓이기", #selector(toggleAccumulate), checked: s.accumulate))
         menu.addItem(item("쌓인 눈 치우기", #selector(clearSnow)))
 

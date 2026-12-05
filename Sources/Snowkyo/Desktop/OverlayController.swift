@@ -23,6 +23,12 @@ final class OverlayController {
     private(set) var overlays: [Overlay] = []
     /// 전체 화면 앱이 떠 있는 화면
     private(set) var fullScreenKeys: Set<String> = []
+    /// 마지막으로 읽은, 전체 화면 공간을 보여 주는 화면
+    private var spaceFullScreenKeys: Set<String> = []
+    private var spaceCheckGeneration = -1
+    private var spaceCheckedAt: CFTimeInterval = 0
+    /// 창 배치가 그대로여도 이 간격마다 공간 종류를 다시 읽는다 (놓친 공간 전환을 늦게라도 잡도록)
+    private static let spaceRecheckInterval: CFTimeInterval = 1
 
     var enabled = true
     var ruleActive = false
@@ -75,6 +81,7 @@ final class OverlayController {
         }
         overlays.removeAll()
         fullScreenKeys.removeAll()
+        spaceCheckGeneration = -1
 
         for screen in NSScreen.screens {
             let key = OverlayController.displayKey(screen)
@@ -87,7 +94,9 @@ final class OverlayController {
             window.level = .floating
             // transient: 미션 컨트롤에서는 오버레이를 숨긴다.
             // (stationary로 두면 화면 전체를 덮는 이 창 때문에 데스크탑 미리보기에서 다른 창들이 사라진다)
-            window.collectionBehavior = [.canJoinAllSpaces, .transient, .ignoresCycle, .fullScreenNone]
+            // fullScreenAuxiliary: 다른 앱의 전체 화면 공간에도 함께 뜬다. 없으면 '전체 화면 앱에서 쉬기'를 꺼도
+            // 전체 화면 공간에는 눈 창이 들어가지 못해 눈이 보이지 않는다.
+            window.collectionBehavior = [.canJoinAllSpaces, .transient, .ignoresCycle, .fullScreenAuxiliary]
             window.isReleasedWhenClosed = false
             window.animationBehavior = .none
             // 스크린샷·화면 녹화·화면 공유에 찍히지 않게 한다.
@@ -169,6 +178,17 @@ final class OverlayController {
             let show = shouldShow(o)
             guard show != o.shown else { continue }
             o.shown = show
+            if !show && !animated {
+                // 미션 컨트롤 같은 시스템 화면은 한 프레임만 늦어도 미리보기에 눈 창이 끼므로
+                // 애니메이션 완료를 기다리지 않고 그 자리에서 내린다
+                NSAnimationContext.runAnimationGroup { ctx in
+                    ctx.duration = 0
+                    o.window.animator().alphaValue = 0
+                }
+                o.view.isPaused = true
+                o.window.orderOut(nil)
+                continue
+            }
             if show {
                 o.scene.resetClock()
                 o.view.isPaused = false
@@ -184,6 +204,9 @@ final class OverlayController {
                 }
             })
         }
+        // 전체 화면 공간에서 눈이 보이면 미션 컨트롤을 빨리 알아채도록 창 목록을 60Hz로 읽는다
+        WindowTracker.shared.fastPolling = overlays.contains { $0.shown && fullScreenKeys.contains($0.key) }
+
         // 눈이 보이는 동안에는 App Nap이 애니메이션을 재우지 않게 한다
         let wantsActivity = overlays.contains { $0.shown }
         if wantsActivity && activity == nil {
@@ -226,30 +249,57 @@ final class OverlayController {
         lastTick = now
         let windows = WindowTracker.shared.windows
         SnowWorld.shared.tick(windows: windows, dt: dt)
-        scrapeAtMenuBar(windows)
+        scrapePiles(windows)
         detectFullScreen(windows)
     }
 
-    /// 눈이 쌓인 창을 메뉴 막대 아래까지 올리면(최대화 등) 메뉴 막대에 걸린 눈이 떨어진다
-    private func scrapeAtMenuBar(_ windows: [TrackedWindow]) {
+    /// 창 위에 쌓인 눈 가운데 둘 자리가 없어진 것을 떨어뜨린다
+    /// - 눈이 쌓인 창을 메뉴 막대 아래까지 올리면(최대화 등) 메뉴 막대에 걸린 만큼
+    /// - 전체 화면 앱이 뜬 화면에서는 그 앱 창에 쌓인 눈 전부 (전체 화면에서는 창 위에 쌓지 않는다)
+    private func scrapePiles(_ windows: [TrackedWindow]) {
         let world = SnowWorld.shared
+        // 전체 화면인 화면의 맨 앞 앱. 그 뒤에 가려진 다른 앱 창의 눈은 남겨 둔다
+        // (창 크기로 판정한 경우에는 화면을 덮는 게임 창 같은 것 뒤에 일반 창들이 그대로 있다)
+        var fullScreenApps: [String: pid_t] = [:]
+        for o in overlays where fullScreenKeys.contains(o.key) {
+            if let front = windows.first(where: { $0.frame.intersects(o.scene.screenFrame) }) {
+                fullScreenApps[o.key] = front.pid
+            }
+        }
         for w in windows {
             guard let pile = world.existingPile(w.id), !pile.isEmpty else { continue }
             let topMid = CGPoint(x: w.frame.midX, y: w.frame.maxY - 1)
             guard let home = overlays.first(where: { $0.scene.screenFrame.contains(topMid) }) else { continue }
-            let room = max(0, Float(home.scene.ceilingY - w.frame.maxY))
-            guard let removed = pile.trim(to: room) else { continue }
+            let removed: [Float]
+            if fullScreenApps[home.key] == w.pid {
+                removed = pile.take(fraction: 1)
+            } else {
+                let room = max(0, Float(home.scene.ceilingY - w.frame.maxY))
+                guard let trimmed = pile.trim(to: room) else { continue }
+                removed = trimmed
+            }
             for o in overlays where o.shown && o.scene.screenFrame.intersects(w.frame) {
                 o.scene.scrape(window: w, removed: removed)
             }
         }
     }
 
+    /// 전체 화면인 화면을 찾는다. 둘 중 하나면 전체 화면이다.
+    /// - 지금 보이는 공간이 전체 화면 앱의 공간 (초록 버튼 등으로 들어가는 macOS 전체 화면)
+    /// - 맨 앞 창이 화면 전체를 덮음 (공간을 따로 만들지 않고 화면을 덮는 게임 창 등)
+    /// 노치가 있는 화면의 전체 화면 창은 노치 아래만 덮어 최대화한 창과 크기가 같으므로 둘째 방법으로는 못 잡는다.
     private func detectFullScreen(_ windows: [TrackedWindow]) {
-        var keys = Set<String>()
-        for o in overlays {
+        // 공간 종류는 창 배치가 바뀔 때만 다시 읽는다. 전체 화면에 들어가거나 나오면 보이는 창 목록이 바뀐다.
+        let tracker = WindowTracker.shared
+        let now = CACurrentMediaTime()
+        if tracker.generation != spaceCheckGeneration || now - spaceCheckedAt > OverlayController.spaceRecheckInterval {
+            spaceCheckGeneration = tracker.generation
+            spaceCheckedAt = now
+            spaceFullScreenKeys = SpaceInfo.fullScreenKeys(among: overlays.map(\.key)) ?? []
+        }
+        var keys = spaceFullScreenKeys
+        for o in overlays where !keys.contains(o.key) {
             let sf = o.scene.screenFrame
-            // 이 화면에서 가장 앞에 있는 창이 화면 전체를 덮으면 전체 화면으로 본다
             guard let top = windows.first(where: { $0.frame.intersects(sf.insetBy(dx: 2, dy: 2)) }) else { continue }
             let f = top.frame
             if abs(f.minX - sf.minX) < 2, abs(f.minY - sf.minY) < 2,
@@ -259,6 +309,7 @@ final class OverlayController {
         }
         if keys != fullScreenKeys {
             fullScreenKeys = keys
+            for o in overlays { o.scene.windowPilesAllowed = !keys.contains(o.key) }
             Log.state.notice("전체 화면인 모니터: \(keys.count)개")
             applyState()
             onFullScreenChange?()

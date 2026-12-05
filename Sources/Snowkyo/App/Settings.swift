@@ -32,6 +32,20 @@ enum SoundKind: String, CaseIterable {
     }
 }
 
+enum WindDirection: String, CaseIterable {
+    case left, right
+
+    var title: String {
+        switch self {
+        case .left: return "← 왼쪽"
+        case .right: return "오른쪽 →"
+        }
+    }
+
+    /// 화면 가로축에서의 부호
+    var sign: Double { self == .left ? -1 : 1 }
+}
+
 struct AppRule: Codable, Equatable {
     var bundleID: String
     var name: String
@@ -43,13 +57,18 @@ final class Settings {
     static let didChange = Notification.Name("SnowkyoSettingsDidChange")
 
     private let defaults = UserDefaults.standard
+    /// 처음 켤 때의 바람: 오른쪽으로 약하게
+    private static let defaultWind = 0.15
 
     var enabled: Bool { didSet { save("enabled", enabled) } }
     var snowType: SnowType { didSet { save("snowType", snowType.rawValue) } }
     /// 눈의 양 배율 (0.2 ~ 2.5)
     var intensity: Double { didSet { save("intensity", intensity) } }
-    /// 바람 방향과 세기 (-1 왼쪽 ~ 1 오른쪽)
-    var wind: Double { didSet { save("wind", wind) } }
+    /// 바람 세기 (0에서 1). 0이면 일정한 바람 없이 약한 돌풍만 분다.
+    var windStrength: Double { didSet { save("windStrength", windStrength) } }
+    var windDirection: WindDirection { didSet { save("windDirection", windDirection.rawValue) } }
+    /// 눈에 주는 바람 (-1 왼쪽으로 셈, 0 없음, 1 오른쪽으로 셈)
+    var wind: Double { windDirection.sign * windStrength }
     var accumulate: Bool { didSet { save("accumulate", accumulate) } }
 
     var soundEnabled: Bool { didSet { save("soundEnabled", soundEnabled) } }
@@ -67,7 +86,11 @@ final class Settings {
         enabled = d.object(forKey: "enabled") as? Bool ?? true
         snowType = SnowType(rawValue: d.string(forKey: "snowType") ?? "") ?? .powder
         intensity = d.object(forKey: "intensity") as? Double ?? 1.0
-        wind = d.object(forKey: "wind") as? Double ?? 0.15
+        // 0.1.2까지는 방향과 세기를 한 값(키 "wind", -1 왼쪽에서 1 오른쪽)으로 저장했다. 그 값이 있으면 옮겨 온다.
+        let legacyWind = d.object(forKey: "wind") as? Double ?? Settings.defaultWind
+        windStrength = d.object(forKey: "windStrength") as? Double ?? min(1, abs(legacyWind))
+        windDirection = WindDirection(rawValue: d.string(forKey: "windDirection") ?? "")
+            ?? (legacyWind < 0 ? .left : .right)
         accumulate = d.object(forKey: "accumulate") as? Bool ?? true
         soundEnabled = d.object(forKey: "soundEnabled") as? Bool ?? false
         masterVolume = d.object(forKey: "masterVolume") as? Double ?? 0.8
