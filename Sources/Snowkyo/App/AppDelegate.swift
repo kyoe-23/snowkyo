@@ -183,6 +183,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(.separator())
         menu.addItem(.sectionHeader(title: "작업 방해 방지"))
         menu.addItem(item("전체 화면 앱에서 쉬기", #selector(toggleFullScreenPause), checked: s.pauseInFullScreen))
+        let captures = item("캡처·녹화에서 눈 숨기기", #selector(toggleHideFromCaptures), checked: s.hideFromCaptures)
+        captures.toolTip = "끄면 스크린샷·화면 녹화·화면 공유에 눈이 찍힙니다"
+        menu.addItem(captures)
         if let app = lastActiveApp, let bid = app.bundleIdentifier {
             let name = app.localizedName ?? bid
             menu.addItem(item("\(name) 앞에 있을 때 멈추기", #selector(toggleRuleForLastApp),
@@ -257,6 +260,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func clearSnow() { overlays.clearSnow() }
     @objc private func toggleSound() { settings.soundEnabled.toggle() }
     @objc private func toggleFullScreenPause() { settings.pauseInFullScreen.toggle() }
+    @objc private func toggleHideFromCaptures() { settings.hideFromCaptures.toggle() }
 
     @objc private func toggleRuleForLastApp() {
         guard let app = lastActiveApp, let bid = app.bundleIdentifier else { return }

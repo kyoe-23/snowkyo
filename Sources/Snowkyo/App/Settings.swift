@@ -78,8 +78,8 @@ final class Settings {
     var pauseInFullScreen: Bool { didSet { save("pauseInFullScreen", pauseInFullScreen) } }
     private(set) var rules: [AppRule]
     private(set) var disabledDisplays: Set<String>
-    /// 개발·점검용: 눈을 스크린샷에 찍히게 한다. 메뉴에는 없고 실행할 때 한 번 읽는다.
-    let showInScreenshots: Bool
+    /// 스크린샷·화면 녹화·화면 공유에서 눈 창을 뺄지. 끄면 눈이 캡처에 찍힌다.
+    var hideFromCaptures: Bool { didSet { save("hideFromCaptures", hideFromCaptures) } }
 
     private init() {
         let d = defaults
@@ -107,7 +107,8 @@ final class Settings {
             rules = []
         }
         disabledDisplays = Set(d.stringArray(forKey: "disabledDisplays") ?? [])
-        showInScreenshots = d.bool(forKey: "showInScreenshots")
+        // 0.2.0까지는 메뉴 없이 점검용 키 "showInScreenshots"(켜면 찍힘)로만 바꿀 수 있었다. 그 값이 있으면 옮겨 온다.
+        hideFromCaptures = d.object(forKey: "hideFromCaptures") as? Bool ?? !d.bool(forKey: "showInScreenshots")
     }
 
     func volume(_ kind: SoundKind) -> Double { volumes[kind] ?? 0 }

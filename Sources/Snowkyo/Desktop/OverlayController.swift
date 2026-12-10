@@ -6,14 +6,19 @@ final class OverlayController {
     final class Overlay {
         let window: NSWindow
         let view: SKView
+        /// 움직이는 눈 대신 잠깐 보이는 정지 그림 (눈을 캡처에 찍을 때, 스크린샷을 고르는 동안)
+        let still: NSView
         let scene: SnowScene
         let key: String
         let name: String
         var shown = false
+        /// 움직이는 눈을 숨기고 정지 그림을 보이는 중인지
+        var frozen = false
 
-        init(window: NSWindow, view: SKView, scene: SnowScene, key: String, name: String) {
+        init(window: NSWindow, view: SKView, still: NSView, scene: SnowScene, key: String, name: String) {
             self.window = window
             self.view = view
+            self.still = still
             self.scene = scene
             self.key = key
             self.name = name
@@ -33,13 +38,23 @@ final class OverlayController {
     var enabled = true
     var ruleActive = false
     /// 잠깐 눈 창을 화면에서 완전히 내리는 때 (끝나면 그동안 내렸을 눈을 흘려보내고 다시 띄운다)
-    /// - 미션 컨트롤·스크린샷 선택 화면이 떠 있는 동안: 띄워 두면 미션 컨트롤 미리보기에서 다른 창들이 사라진다.
-    /// - ⌘⇧를 누르고 있는 동안: 스크린샷 도구는 켜지는 순간의 창 목록으로 창 선택 캡처를 한다.
-    ///   그때 화면 전체를 덮는 눈 창이 목록에 있으면 클릭한 창 대신 눈 창을 찍으려다 실패한다.
-    ///   도구가 뜬 걸 보고 숨기면 이미 늦다. 권한 없이는 숫자 키를 읽을 수 없어서,
+    /// - 미션 컨트롤·스크린샷 선택 화면(눈을 캡처에서 뺄 때만)이 떠 있는 동안: 띄워 두면 미션 컨트롤 미리보기에서 다른 창들이 사라진다.
+    /// - ⌘⇧를 누르고 있는 동안(눈을 캡처에서 뺄 때만): 스크린샷 도구는 켜지는 순간의 창 목록으로 창 선택 캡처를 하고,
+    ///   그 뒤에 눈 창을 내려도 처음 고른 눈 창을 계속 고른다(실측 2026-12-10). 그때 화면 전체를 덮는 눈 창이 목록에 있으면
+    ///   클릭한 창 대신 눈 창을 찍으려다 실패한다. 권한 없이는 숫자 키를 읽을 수 없어서,
     ///   스크린샷 단축키(⌘⇧3·4·5)의 앞부분인 ⌘⇧가 눌리는 순간 먼저 숨긴다.
+    /// 눈을 캡처에 찍을 때는 내리지 않고 정지 그림으로 바꾼다(`freeze`).
     private var systemUI = false
     private var screenshotKey = false
+    /// 눈을 캡처에 찍을 때 정지 그림으로 바꾸는 까닭: ⌘⇧ 누름, 스크린샷 고르기 화면
+    private var stillKey = false
+    private var stillUI = false
+    /// 눈 창에 마지막으로 넣은 캡처 설정. 창의 sharingType을 다시 읽으면 넣은 값과 다르게 나와
+    /// 매번 바뀐 것으로 보였으므로(상태 기록에서 확인) 넣은 값을 따로 기억한다.
+    private var appliedSharing: NSWindow.SharingType?
+    /// 정지 그림을 GPU에서 바로 그리는 도구. 눈을 캡처에 찍기로 했을 때 처음 만들고 미리 한 번 그려 둔다
+    private var snapshotter: SceneSnapshotter?
+    private var snapshotterTried = false
     private var chordSeenAt: CFTimeInterval = 0
     private var pausedSince: CFTimeInterval = 0
     private var hiddenForPause: [Overlay] = []
@@ -55,6 +70,10 @@ final class OverlayController {
         tracker.onUpdate = { [weak self] in self?.tick() }
         tracker.onSystemUIChange = { [weak self] active in
             self?.setBriefPause(systemUI: active)
+        }
+        tracker.onScreenshotUIChange = { [weak self] active in
+            // 눈을 캡처에서 뺄 때는 시스템 화면(onSystemUIChange)으로 눈을 내리므로 정지 그림은 쓰지 않는다
+            self?.setStill(ui: active && !Settings.shared.hideFromCaptures)
         }
         tracker.onShed = { [weak self] id, fraction, velocity in
             self?.shed(id, fraction: fraction, velocity: velocity)
@@ -73,8 +92,32 @@ final class OverlayController {
         return "display-\(id)"
     }
 
+    /// 눈 창의 캡처 설정. 기본은 캡처 제외(.none)라 스크린샷·화면 녹화·화면 공유에 찍히지 않는다.
+    /// '캡처·녹화에서 눈 숨기기'를 끄면 .readOnly로 두어 찍히게 한다.
+    private static var captureSharing: NSWindow.SharingType {
+        Settings.shared.hideFromCaptures ? .none : .readOnly
+    }
+
+    /// 캡처 설정을 눈 창과 창 추적에 반영한다. 눈을 캡처에 찍을 때는 스크린샷 때문에 눈을 내리지 않고
+    /// 정지 그림으로 바꾼다(내리면 ⌘⇧3·4 캡처에 눈이 빠진다). 미션 컨트롤에서는 그대로 내린다.
+    private func syncCaptureSharing() {
+        let hide = Settings.shared.hideFromCaptures
+        let sharing = OverlayController.captureSharing
+        WindowTracker.shared.watchesScreenshotUI = hide
+        if !hide { prepareSnapshotter() }
+        guard sharing != appliedSharing else { return }
+        appliedSharing = sharing
+        for o in overlays { o.window.sharingType = sharing }
+        Log.state.notice("캡처·녹화에 눈: \(hide ? "빠짐" : "찍힘", privacy: .public)")
+        // 숨기기로 바꿨으면 정지 그림은 푼다. 반대로 ⌘⇧ 때문에 내려 둔 것은 다음 키 살피기에서 푼다
+        if hide { setStill(key: false, ui: false) }
+    }
+
     func rebuild() {
         hiddenForPause = []
+        stillKey = false
+        stillUI = false
+        appliedSharing = OverlayController.captureSharing
         for o in overlays {
             o.view.presentScene(nil)
             o.window.orderOut(nil)
@@ -99,13 +142,15 @@ final class OverlayController {
             window.collectionBehavior = [.canJoinAllSpaces, .transient, .ignoresCycle, .fullScreenAuxiliary]
             window.isReleasedWhenClosed = false
             window.animationBehavior = .none
-            // 스크린샷·화면 녹화·화면 공유에 찍히지 않게 한다.
-            // 창을 골라 찍을 때 이 투명 창이 대신 찍히는 문제도 막는다.
-            window.sharingType = Settings.shared.showInScreenshots ? .readOnly : .none
+            window.sharingType = OverlayController.captureSharing
             window.setFrame(screen.frame, display: false)
             window.alphaValue = 0
 
-            let view = SKView(frame: CGRect(origin: .zero, size: screen.frame.size))
+            let bounds = CGRect(origin: .zero, size: screen.frame.size)
+            let container = NSView(frame: bounds)
+            container.wantsLayer = true
+            let view = SKView(frame: bounds)
+            view.autoresizingMask = [.width, .height]
             view.allowsTransparency = true
             view.ignoresSiblingOrder = true
             view.preferredFramesPerSecond = 60
@@ -113,9 +158,16 @@ final class OverlayController {
             let scene = SnowScene(screen: screen, key: key)
             view.presentScene(scene)
             view.isPaused = true
-            window.contentView = view
+            let still = NSView(frame: bounds)
+            still.autoresizingMask = [.width, .height]
+            still.wantsLayer = true
+            still.layer?.contentsGravity = .resize
+            still.isHidden = true
+            container.addSubview(view)
+            container.addSubview(still)
+            window.contentView = container
 
-            overlays.append(Overlay(window: window, view: view, scene: scene, key: key,
+            overlays.append(Overlay(window: window, view: view, still: still, scene: scene, key: key,
                                     name: screen.localizedName))
         }
         applyState(animated: false)
@@ -140,20 +192,107 @@ final class OverlayController {
     }
 
     /// 눈이 보이는 동안 120Hz로 ⌘⇧가 눌렸는지 살핀다 (보조 키 상태는 권한 없이 읽을 수 있다)
+    /// 눈을 캡처에서 빼면 눈 창을 내리고(`setBriefPause`), 캡처에 찍으면 정지 그림으로 바꾼다(`setStill`).
     private func watchScreenshotKeys() {
+        let hide = Settings.shared.hideFromCaptures
+        // 캡처 설정을 바꾸기 전 방식으로 내려 둔 것은 푼다
+        if !hide && screenshotKey { setBriefPause(screenshotKey: false) }
+        let held = hide ? screenshotKey : stillKey
         let flags = NSEvent.modifierFlags
         let chord = flags.contains(.command) && flags.contains(.shift) && !flags.contains(.option)
         let now = CACurrentMediaTime()
         if chord {
             chordSeenAt = now
-            if !screenshotKey {
-                Log.state.notice("⌘⇧ 눌림: 스크린샷에 대비해 눈을 잠깐 내림")
-                setBriefPause(screenshotKey: true)
+            if !held {
+                if hide {
+                    Log.state.notice("⌘⇧ 눌림: 스크린샷에 대비해 눈을 잠깐 내림")
+                    setBriefPause(screenshotKey: true)
+                } else {
+                    setStill(key: true)
+                }
             }
-        } else if screenshotKey && now - chordSeenAt > 0.3 {
-            // 스크린샷 선택 화면이 떴다면 그쪽(systemUI)이 닫힐 때까지 계속 숨긴다
-            setBriefPause(screenshotKey: false)
+        } else if held && now - chordSeenAt > OverlayController.chordReleaseGrace {
+            // 스크린샷 선택 화면이 떴다면 그쪽이 닫힐 때까지 계속 숨기거나 멈춰 둔다
+            if hide { setBriefPause(screenshotKey: false) } else { setStill(key: false) }
         }
+    }
+
+    /// 정지 그림 도구를 한 번만 만들고 미리 그려 둔다. 첫 그리기 준비(70ms 넘게)가 ⌘⇧3에 늦지 않게 하려는 것이다
+    private func prepareSnapshotter() {
+        guard !snapshotterTried else { return }
+        snapshotterTried = true
+        snapshotter = SceneSnapshotter()
+        let started = CACurrentMediaTime()
+        snapshotter?.prewarm()
+        if snapshotter != nil {
+            Log.state.notice("정지 그림 준비: \(Int((CACurrentMediaTime() - started) * 1000))ms")
+        }
+    }
+
+    /// ⌘⇧를 뗀 뒤 이만큼 기다렸다 되돌린다. 숫자 키를 누르는 사이 ⌘⇧를 잠깐 놓쳐도 풀리지 않게 한다
+    private static let chordReleaseGrace: CFTimeInterval = 0.3
+
+    /// 정지 그림으로 바꿀 까닭(⌘⇧, 고르기 화면) 가운데 하나라도 있으면 바꾸고, 모두 사라지면 되돌린다
+    private func setStill(key k: Bool? = nil, ui u: Bool? = nil) {
+        let was = stillKey || stillUI
+        if let k { stillKey = k }
+        if let u { stillUI = u }
+        let now = stillKey || stillUI
+        guard now != was else { return }
+        if now { freeze() } else { thaw() }
+    }
+
+    /// 움직이는 눈을 지금 모습의 정지 그림으로 바꾼다 (눈을 캡처에 찍을 때, ⌘⇧를 누르거나 스크린샷을 고르는 동안).
+    /// 스크린샷 창 선택 도구는 켜지는 순간 화면에 있는 창 가운데 포인터 아래 창을 고른다. SpriteKit(Metal)으로 그린 창은
+    /// 투명한 곳까지 창으로 잡혀 화면 전체를 덮은 눈 창이 골라지고, 일반 레이어에 올린 그림은 투명한 곳을 건너뛴다(실측 2026-12-10).
+    /// 그래서 정지 그림을 쓰면 ⌘⇧3·4 캡처에는 눈이 들어가고, 창 선택 캡처·녹화에서는 고른 창이 찍힌다.
+    private func freeze() {
+        let started = CACurrentMediaTime()
+        let targets = overlays.filter { $0.shown }
+        // 창 선택 도구가 곧 켜질 수 있으므로 정지 그림을 기다리지 않고 움직이는 눈부터 숨겨 화면에 반영한다
+        for o in targets {
+            o.view.isHidden = true
+            o.view.isPaused = true
+            o.frozen = true
+        }
+        CATransaction.flush()
+        let hiddenAt = CACurrentMediaTime()
+        // GPU에서 IOSurface에 바로 그린다. 안 되면 텍스처를 CGImage로 읽어 오는 느린 방식(화면 하나에 130-160ms)으로 한다
+        // 느린 방식으로 넘어간 화면 수. 이때는 ⌘⇧3에 눈이 빠질 수 있으므로 기록에 남긴다
+        var slowCount = 0
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        for o in targets {
+            let scale = o.window.backingScaleFactor
+            if let surface = snapshotter?.snapshot(o.scene, scale: scale) {
+                o.still.layer?.contents = surface
+            } else {
+                slowCount += 1
+                o.still.layer?.contents = o.view.texture(from: o.scene, crop: o.scene.frame)?.cgImage()
+            }
+            o.still.isHidden = false
+        }
+        CATransaction.commit()
+        let hideMs = Int((hiddenAt - started) * 1000)
+        let stillMs = Int((CACurrentMediaTime() - started) * 1000)
+        let method = slowCount == 0 ? "GPU" : "CPU로 읽기 \(slowCount)개"
+        Log.state.notice("정지 그림으로 바꿈 (\(self.stillKey ? "⌘⇧" : "스크린샷 화면", privacy: .public)): 화면 \(targets.count)개, 움직이는 눈 숨김 \(hideMs)ms, 정지 그림 \(stillMs)ms (\(method, privacy: .public))")
+    }
+
+    /// 정지 그림을 걷고 멈춘 자리에서 눈을 다시 움직인다. 멈춘 모습을 보고 있었으므로 빨리 감지 않는다
+    private func thaw() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        for o in overlays where o.frozen {
+            o.frozen = false
+            o.still.isHidden = true
+            o.still.layer?.contents = nil
+            o.view.isHidden = false
+            o.scene.resetClock()
+            o.view.isPaused = !o.shown
+        }
+        CATransaction.commit()
+        Log.state.notice("정지 그림을 걷고 눈을 다시 움직임")
     }
 
     private func shouldShow(_ o: Overlay) -> Bool {
@@ -174,6 +313,7 @@ final class OverlayController {
     }
 
     func applyState(animated: Bool = true, fadeDuration: TimeInterval = 0.6) {
+        syncCaptureSharing()
         for o in overlays {
             let show = shouldShow(o)
             guard show != o.shown else { continue }
@@ -191,7 +331,7 @@ final class OverlayController {
             }
             if show {
                 o.scene.resetClock()
-                o.view.isPaused = false
+                o.view.isPaused = o.frozen
                 o.window.orderFrontRegardless()
             }
             NSAnimationContext.runAnimationGroup({ ctx in
@@ -218,8 +358,8 @@ final class OverlayController {
             activity = nil
         }
 
-        // 단축키 살피기는 눈이 보이거나 단축키 때문에 숨어 있는 동안만
-        if wantsActivity || screenshotKey {
+        // 단축키 살피기는 눈이 보이거나 단축키 때문에 숨어 있거나 멈춰 있는 동안만
+        if wantsActivity || screenshotKey || stillKey {
             if keyWatch == nil {
                 let t = Timer(timeInterval: 1.0 / 120.0, repeats: true) { [weak self] _ in
                     self?.watchScreenshotKeys()

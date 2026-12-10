@@ -24,10 +24,15 @@ final class WindowTracker {
     var onUpdate: (() -> Void)?
     /// 눈을 내려야 하는 시스템 화면(미션 컨트롤, 스크린샷 선택)이 열리거나 닫힐 때
     var onSystemUIChange: ((Bool) -> Void)?
+    /// 스크린샷 고르기 화면이 열리거나 닫힐 때. `watchesScreenshotUI`와 상관없이 알린다
+    /// (눈을 캡처에 찍을 때는 눈을 내리지 않고 정지 그림으로 바꾸는 데 쓴다)
+    var onScreenshotUIChange: ((Bool) -> Void)?
+    private(set) var screenshotUIActive = false
     /// 시스템 화면이 떠 있는지. 둘 다 화면에 붙는 큰 창을 띄우는 것으로 알아본다.
     /// - 미션 컨트롤: WindowManager가 화면 맨 위에 화면 폭의 데스크탑 막대(14층)를 띄운다. 미션 컨트롤에서만 뜨고
     ///   가장 먼저 나타난다. 막대를 못 찾는 경우를 위해 'Dock 20층 화면 크기 창 + 탐지 창 숨겨짐'도 본다.
-    /// - 스크린샷 선택(⌘⇧4, ⌘⇧5): 명령줄 도구 screencapture가 그보다 훨씬 위 층(1498)에 마우스를 받는 가림막을 띄운다.
+    /// - 스크린샷 선택(⌘⇧4, ⌘⇧5, `watchesScreenshotUI`일 때만): 명령줄 도구 screencapture가 그보다 훨씬 위 층(1498)에
+    ///   마우스를 받는 가림막을 띄운다.
     ///   찍은 뒤 썸네일을 보여 주는 동안 떠 있는 스크린샷 앱(screencaptureui)의 전체 화면 창(24층)은 고르기가 끝난 뒤라 무시한다.
     ///   이때 눈 창이 떠 있으면 '창 선택 캡처'가 원하는 창 대신 눈 창을 고르고 실패한다.
     private(set) var systemUIActive = false
@@ -50,6 +55,9 @@ final class WindowTracker {
     /// Dock은 미션 컨트롤과 똑같은 창(같은 창 번호, 20층, 화면 크기)을 띄우므로 Dock 창만으로는 둘을 가릴 수 없다.
     /// 눈 창은 숨었다 나타났다 하므로 늘 떠 있는 이 창을 따로 둔다.
     private var probe: NSWindow?
+    /// 스크린샷 선택 화면도 시스템 화면으로 볼지. 눈을 캡처에 찍기로 했으면 꺼 둔다:
+    /// 고르는 동안 눈을 내리면 ⌘⇧4 영역 캡처에 눈이 빠진다. 그때는 `onScreenshotUIChange`로 따로 알린다.
+    var watchesScreenshotUI = true
 
     private var timer: Timer?
     private let myPID = getpid()
@@ -144,6 +152,7 @@ final class WindowTracker {
         var systemUI = false
         var dockCoversScreen = false
         var spacesBar = false
+        var screenshotShieldLayer: Int?
         // 탐지 창을 만들지 못했으면 예전처럼 Dock 창만으로 미션 컨트롤로 본다
         let probeNumber = probe.map { CGWindowID($0.windowNumber) }
         var probeListed = false
@@ -171,10 +180,9 @@ final class WindowTracker {
                 guard screenSizes.contains(where: { b.width >= $0.width - 1 && b.height >= $0.height - 1 }) else { continue }
                 if layer == WindowTracker.dockLayer && owner == "Dock" {
                     dockCoversScreen = true
-                } else if !systemUI && owner == "screencapture" {
+                } else if owner == "screencapture" {
                     // 명령줄 도구라 이름이 시스템 언어와 상관없이 같다
-                    systemUI = true
-                    systemUITrigger = "스크린샷 선택 (screencapture layer \(layer))"
+                    screenshotShieldLayer = layer
                 }
                 continue
             }
@@ -183,6 +191,10 @@ final class WindowTracker {
             if WindowTracker.ignoredOwners.contains(owner) { continue }
             if b.width < 80 || b.height < 40 { continue }
             result.append(TrackedWindow(id: id, pid: pid, frame: frame))
+        }
+        if watchesScreenshotUI, let layer = screenshotShieldLayer {
+            systemUI = true
+            systemUITrigger = "스크린샷 선택 (screencapture layer \(layer))"
         }
         if !systemUI && spacesBar {
             systemUI = true
@@ -208,6 +220,11 @@ final class WindowTracker {
             }
             lastChange = CACurrentMediaTime()
             onSystemUIChange?(systemUI)
+        }
+        let screenshotUI = screenshotShieldLayer != nil
+        if screenshotUI != screenshotUIActive {
+            screenshotUIActive = screenshotUI
+            onScreenshotUIChange?(screenshotUI)
         }
         if !systemUI { detectShakes() }
         onUpdate?()
